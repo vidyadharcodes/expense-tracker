@@ -1,4 +1,3 @@
-
 package com.expensetracker.backend;
 
 import org.springframework.stereotype.Service;
@@ -14,29 +13,21 @@ public class TransactionService {
     }
 
     public List<Transaction> getAllTransactions() {
-        return transactionRepository.findAll();
+        return transactionRepository.findByOwnerNameOrderByDateDescIdDesc(Account.current());
     }
 
     public Transaction getTransactionById(Long id) {
-        return transactionRepository.findById(id)
-                .orElseThrow(() ->
-                        new RuntimeException(
-                                "Transaction not found with id: " + id
-                        ));
+        return transactionRepository.findByIdAndOwnerName(id, Account.current())
+                .orElseThrow(TransactionNotFound::new);
     }
 
     public Transaction createTransaction(Transaction transaction) {
+        transaction.assignTo(Account.current());
         return transactionRepository.save(transaction);
     }
 
     public void deleteTransaction(Long id) {
-        if (!transactionRepository.existsById(id)) {
-            throw new RuntimeException(
-                    "Transaction not found with id: " + id
-            );
-        }
-
-        transactionRepository.deleteById(id);
+        transactionRepository.delete(getTransactionById(id));
     }
 
     public Transaction updateTransaction(

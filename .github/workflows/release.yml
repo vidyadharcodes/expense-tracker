@@ -1,0 +1,94 @@
+name: Test and deploy
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy this tested image to the production Docker host
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Prepare an isolated database password
+        run: echo "DB_PASSWORD=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+      - name: Test deployment and rollback logic
+        run: bash deploy/test-activate.sh
+      - name: Validate Compose and run lint, frontend tests and Maven verify in Docker
+        run: |
+          docker compose config --quiet
+          docker compose build app
+      - name: Start the release with PostgreSQL and check both accounts
+        run: |
+          docker compose up --no-build --wait --wait-timeout 180
+          node deploy/smoke.mjs
+      - name: Show startup failure
+        if: failure()
+        run: docker compose logs --tail 100
+      - name: Remove the disposable CI stack
+        if: always()
+        run: docker compose down --volumes
+      - name: Save the exact image tested above
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.deploy
+        run: docker save "expense-tracker:$IMAGE_TAG" | gzip > "$RUNNER_TEMP/release.tar.gz"
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.deploy
+        with:
+          name: release
+          path: ${{ runner.temp }}/release.tar.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.deploy
+    needs: verify
+    environment: production
+    concurrency: expense-tracker-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: ${{ runner.temp }}
+      - name: Transfer over SSH and activate the release
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?Missing production host}" "${DEPLOY_USER:?Missing SSH user}"
+          : "${DEPLOY_KEY:?Missing SSH key}" "${DEPLOY_KNOWN_HOSTS:?Missing host key}"
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/hosts"
+          remote="$DEPLOY_USER@$DEPLOY_HOST"
+          opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$RUNNER_TEMP/hosts" -i "$RUNNER_TEMP/key")
+          ssh "${opts[@]}" "$remote" 'docker load' < "$RUNNER_TEMP/release.tar.gz"
+          scp "${opts[@]}" compose.yaml deploy/activate.sh "$remote:expense-tracker/"
+          ssh "${opts[@]}" "$remote" "cd expense-tracker && bash activate.sh $GITHUB_SHA"

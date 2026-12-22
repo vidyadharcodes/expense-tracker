@@ -5,3 +5,5 @@ dist/
 !.env.example
 target/
 .vscode/
+*.log
+.local-deploy/

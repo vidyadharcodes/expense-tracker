@@ -13,6 +13,13 @@ public class Transaction {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @Column(length = 32, updatable = false)
+    private String ownerName;
+
+    void assignTo(String ownerName) {
+        this.ownerName = java.util.Objects.requireNonNull(ownerName);
+    }
+
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal amount;
 
