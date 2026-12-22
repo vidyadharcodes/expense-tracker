@@ -1,6 +1,7 @@
 // Run only against an isolated test database. This creates two test accounts.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { checkRelease } from './render.mjs'
 
 const port = Number(process.env.APP_PORT || 8080)
 const origin = 'http://127.0.0.1:' + port
@@ -39,16 +40,7 @@ async function client() {
   return request
 }
 
-assert.equal((await (await fetch(origin + '/api/health')).json()).status, 'UP')
-const index = await (await fetch(origin + '/')).text()
-assert.match(index, /<title>Expense Tracker<\/title>/)
-const assets = [...index.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)]
-assert.ok(assets.length >= 2)
-for (const [, path] of assets) {
-  const response = await fetch(origin + path)
-  assert.equal(response.status, 200)
-  assert.match(response.headers.get('content-type'), /javascript|css/)
-}
+assert.ok(await checkRelease(origin, process.env.IMAGE_TAG || 'local'), 'Release readiness failed')
 const first = await client()
 const second = await client()
 const entry = { date: '2026-01-02', type: 'EXPENSE', category: 'Smoke test', amount: 42.25 }

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       deploy:
-        description: Deploy this tested image to the production Docker host
+        description: Deploy main to Render after verification (requires RENDER_DEPLOY_ENABLED)
         type: boolean
         required: true
         default: false
@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 30
     env:
       IMAGE_TAG: ${{ github.sha }}
+      COMPOSE_FILE: compose.yaml:deploy/compose.ci.yaml
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,17 +29,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Test Render deployment logic with simulated responses
+        run: node --test deploy/render.test.mjs
       - name: Prepare an isolated database password
         run: echo "DB_PASSWORD=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
-      - name: Test deployment and rollback logic
-        run: bash deploy/test-activate.sh
       - name: Validate Compose and run lint, frontend tests and Maven verify in Docker
         run: |
           docker compose config --quiet
           docker compose build app
       - name: Start the release with PostgreSQL and check both accounts
         run: |
-          docker compose up --no-build --wait --wait-timeout 180
+          docker compose up -d --no-build --wait --wait-timeout 180
           node deploy/smoke.mjs
       - name: Show startup failure
         if: failure()
@@ -46,49 +47,37 @@ jobs:
       - name: Remove the disposable CI stack
         if: always()
         run: docker compose down --volumes
-      - name: Save the exact image tested above
-        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.deploy
-        run: docker save "expense-tracker:$IMAGE_TAG" | gzip > "$RUNNER_TEMP/release.tar.gz"
-      - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.deploy
-        with:
-          name: release
-          path: ${{ runner.temp }}/release.tar.gz
-          retention-days: 1
-          compression-level: 0
-          if-no-files-found: error
 
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.deploy
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      vars.RENDER_DEPLOY_ENABLED == 'true' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy))
     needs: verify
     environment: production
-    concurrency: expense-tracker-production
+    concurrency:
+      group: expense-tracker-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/setup-node@v4
         with:
-          name: release
-          path: ${{ runner.temp }}
-      - name: Transfer over SSH and activate the release
-        shell: bash
+          node-version: 24
+      - name: Refuse to deploy a superseded main commit
         env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          : "${DEPLOY_HOST:?Missing production host}" "${DEPLOY_USER:?Missing SSH user}"
-          : "${DEPLOY_KEY:?Missing SSH key}" "${DEPLOY_KNOWN_HOSTS:?Missing host key}"
-          umask 077
-          printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/key"
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/hosts"
-          remote="$DEPLOY_USER@$DEPLOY_HOST"
-          opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$RUNNER_TEMP/hosts" -i "$RUNNER_TEMP/key")
-          ssh "${opts[@]}" "$remote" 'docker load' < "$RUNNER_TEMP/release.tar.gz"
-          scp "${opts[@]}" compose.yaml deploy/activate.sh "$remote:expense-tracker/"
-          ssh "${opts[@]}" "$remote" "cd expense-tracker && bash activate.sh $GITHUB_SHA"
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$latest" != "$GITHUB_SHA" ]; then
+            echo "A newer commit is on main. Deploy the latest revision instead."
+            exit 1
+          fi
+      - name: Trigger Render and verify the live commit, database, UI and session
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+          RENDER_SERVICE_URL: ${{ vars.RENDER_SERVICE_URL }}
+        run: node deploy/render.mjs

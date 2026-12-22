@@ -1,0 +1,39 @@
+# Inactive template. Review plans before creating a Blueprint. Disable Blueprint Auto Sync.
+# Free PostgreSQL expires after 30 days. Use paid plans for durable production data.
+services:
+  - type: web
+    name: expense-tracker
+    runtime: docker
+    region: singapore
+    branch: main
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: "off"
+    healthCheckPath: /api/health
+    envVars:
+      - key: RENDER_DATABASE_URL
+        fromDatabase:
+          name: expense-tracker-db
+          property: connectionString
+      - key: DB_USERNAME
+        fromDatabase:
+          name: expense-tracker-db
+          property: user
+      - key: DB_PASSWORD
+        fromDatabase:
+          name: expense-tracker-db
+          property: password
+      - key: SERVER_SERVLET_SESSION_COOKIE_SECURE
+        value: "true"
+      - key: SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE
+        value: "5"
+      - key: TZ
+        value: Asia/Kolkata
+databases:
+  - name: expense-tracker-db
+    region: singapore
+    postgresMajorVersion: "17"
+    plan: free
+    databaseName: expense_tracker
+    ipAllowList: []

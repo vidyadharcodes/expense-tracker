@@ -1,0 +1,7 @@
+# Exercise the Render entrypoint on the isolated CI database.
+services:
+  app:
+    environment:
+      DB_URL: jdbc:postgresql://invalid:5432/unused
+      RENDER_DATABASE_URL: postgresql://tracker:fixture@db:5432/expense_tracker
+      RENDER_GIT_COMMIT: ${IMAGE_TAG:?Set IMAGE_TAG to the commit under test}
