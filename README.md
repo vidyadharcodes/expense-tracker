@@ -1,10 +1,29 @@
 # Expense Tracker
 
-React, Spring Boot and PostgreSQL for personal transactions, recurring entries, monthly budgets, charts and CSV/XLSX downloads. Each account has its own ledger.
+[![Test and deploy](https://github.com/vidyadharcodes/expense-tracker/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/vidyadharcodes/expense-tracker/actions/workflows/release.yml)
+
+Track income and expenses in Indian rupees, set monthly spending limits and review trends over time. Each account has its own ledger.
+
+**[Open the live demo](https://expense-tracker-wrff.onrender.com/)** · [Check service health](https://expense-tracker-wrff.onrender.com/api/health) · [Run locally](#local-docker-deployment)
+
+> **Use sample data in the public demo.** Registration is open. The free Render service may take a moment to wake up, and its PostgreSQL database is scheduled to expire on **January 22, 2027**. Export any transactions you want to keep before then.
+
+## What you can do
+
+- Record, edit and delete transactions. Search your ledger or filter by month and transaction type.
+- Compare monthly spending with your budget and see how much remains.
+- Schedule daily, weekly, monthly or yearly transactions for recurring income and bills.
+- Review charts and download the filtered transactions as CSV or Excel (`.xlsx`).
+
+The React frontend and Spring Boot API ship together in one Docker image. PostgreSQL 17 runs separately, either in Docker Compose locally or as a private managed database on Render.
 
 ## Local Docker deployment
 
-Use Docker Engine with Linux containers and Compose v2.20 or later. From the repository root, copy .env.example to .env and fill in DB_PASSWORD with a new random value before the first start. Keep the file private. APP_PORT defaults to 8080 and TZ defaults to Asia/Kolkata for recurring entries.
+Use Docker Desktop or Docker Engine with Linux containers and Compose v2.20 or later.
+
+1. From the repository root, copy [`.env.example`](.env.example) to `.env` using `Copy-Item .env.example .env` in PowerShell or `cp .env.example .env` in a shell. Keep any existing `.env` file.
+2. Set `DB_PASSWORD` to a new random value before the first start. Keep the file private. The defaults are `APP_PORT=8080` and `TZ=Asia/Kolkata`.
+3. Validate the configuration and start both services.
 
 ```sh
 docker compose config --quiet
@@ -44,15 +63,25 @@ The Java suite uses disposable H2 databases. Node tests cover totals, month boun
 
 [The workflow](.github/workflows/release.yml) tests pushes to main, pull requests targeting main and manual runs. CI builds the Docker image, runs the frontend and Java tests, starts an isolated PostgreSQL database and checks the UI, account isolation and financial APIs. The [CI override](deploy/compose.ci.yaml) exercises Render's database URI format without cloud credentials. Run `node --test deploy/render.test.mjs` for the simulated hook and readiness checks.
 
-**Deployment is disabled by default.** The [Blueprint](render.yaml) is a template for a Docker web service and a private managed PostgreSQL 17 database in Singapore. Committing it does not provision resources. Its free settings are for a temporary demo. [Free PostgreSQL expires after 30 days](https://render.com/docs/free) and the free web service sleeps when idle. For durable hosting, review [pricing](https://render.com/pricing), select paid plans, configure backups and review registration access before provisioning. The app currently allows public registration and runs Hibernate schema updates on startup.
+**Automatic deployment is enabled for this repository.** GitHub Actions deploys to Render in Singapore only after verification passes. The `production` environment is restricted to `main`.
 
-### Enable only when ready to provision
+| Trigger | Verification | Render deployment |
+| --- | --- | --- |
+| Pull request targeting `main` | Yes | No |
+| Push to `main` | Yes | Yes |
+| Manual run | Yes | Only on `main` with `deploy` selected |
+
+The deploy job rejects superseded commits and passes the tested Git SHA to Render, which rebuilds from the Dockerfile. [Deployment verification](deploy/render.mjs) checks the live commit, database connection, frontend assets and anonymous session without creating production accounts. When redeploying the same commit, check the latest Render deployment status too. The previous instance can already serve that SHA.
+
+### Set up a separate Render deployment
+
+Forks need their own Render resources and GitHub settings. The [Blueprint](render.yaml) uses [free instances](https://render.com/docs/free) for a temporary demo. For long-term use, plan for database retention and backups, review public registration and account for Hibernate schema updates at startup.
 
 1. Review the plans and region in render.yaml. In the intended Render workspace, create a [Blueprint](https://render.com/docs/infrastructure-as-code) from the repository's main branch with Blueprint Auto Sync disabled. Applying it provisions resources and starts the initial deployment. Keep the web service's automatic deploys off so pushes cannot bypass CI. Database credentials come from Render's internal references. Existing local data is not imported.
 2. After the initial deployment, confirm the HTTPS sign-in page and /api/health. Copy the service's [deploy hook](https://render.com/docs/deploy-hooks) into **GitHub → Settings → Environments → production** as the secret `RENDER_DEPLOY_HOOK`. Add the public HTTPS origin (no path) as the environment variable `RENDER_SERVICE_URL`. Keep the environment restricted to main. Never put the hook in the repository.
 3. Under **Settings → Secrets and variables → Actions → Variables**, set the **repository** variable `RENDER_DEPLOY_ENABLED` to `true` last. A job condition reads this before the production environment loads. Leave it absent or set it to `false` to disable future rollouts.
 4. Run **Actions → Test and deploy → Run workflow** on main with deploy checked to test the full pipeline. Subsequent pushes to main deploy automatically after verification. Pull requests only run CI.
 
-The deploy job rejects superseded commits and passes the tested Git SHA to Render, which rebuilds from the Dockerfile. [Deployment verification](deploy/render.mjs) polls the public health endpoint for the exact commit and database connectivity, then checks the sign-in assets and anonymous session. It does not create accounts in production. A timeout fails the job. Check Render's deployment log before retrying or rolling back. A code rollback does not reverse database changes.
+If verification times out, check Render's deployment log before retrying or rolling back. A code rollback does not reverse database changes.
 
 The standalone SSH host scripts remain available for existing self-hosted setups. The Render workflow does not use SSH, DEPLOY_KEY or a public database connection.
